@@ -24,17 +24,7 @@ The video presents the complete Smart Indoor Climate System by Group 10. It show
 
 ## Architecture
 
-```text
-DHT22 sensor
-    |
-Sender Pico W -- MQTT --> HiveMQ broker --> Node-RED --> InfluxDB
-                              |                |
-                              |                +--> Web dashboard
-                              |                +--> Android app
-                              |
-Receiver Pico W <-- MQTT control commands -----+
-(OLED, alert LED, buzzer, fan indicator)
-```
+![Smart Indoor Climate System architecture](assets/architecture.png)
 
 - **Sensor layer:** sender Pico W with DHT22 and OLED, receiver Pico W with OLED and alert outputs.
 - **Networking layer:** Wi-Fi and MQTT publish/subscribe through HiveMQ Community Edition on port 1883.
