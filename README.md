@@ -6,11 +6,13 @@ Two Raspberry Pi Pico W boards form the edge layer. The sender reads temperature
 
 ## Team
 
-- Sampath Herath Mudiyanselage
-- Tadib Chowdhury
-- Henry Laurila
-- Kalyani Mukherjee
-- Hua Chen
+| Name | Student number |
+| --- | --- |
+| Sampath Herath Mudiyanselage | 2606534 |
+| Tadib Chowdhury | 2611589 |
+| Henry Laurila | 2381015 |
+| Kalyani Mukherjee | 2606533 |
+| Hua Chen | 2606169 |
 
 ## Architecture
 
