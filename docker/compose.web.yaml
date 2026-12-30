@@ -1,0 +1,16 @@
+services:
+  web:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    ports: ['8080:80']
+    environment:
+      API_KEY: ${API_KEY:?Set API_KEY in .env}
+      WEB_AUTO_AUTH: ${WEB_AUTO_AUTH:-true}
+      NGINX_ENVSUBST_FILTER: '^(API_KEY|WEB_AUTO_AUTH)$'
+    entrypoint: ["/bin/sh", "/opt/climate/entrypoint.sh"]
+    command: ["nginx", "-g", "daemon off;"]
+    volumes:
+      - '../web_app:/usr/share/nginx/html:ro'
+      - './nginx/default.conf:/etc/nginx/templates/default.conf.template:ro'
+      - './nginx/entrypoint.sh:/opt/climate/entrypoint.sh:ro'
+    depends_on: [node-red]

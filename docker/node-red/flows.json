@@ -1,0 +1,669 @@
+[
+  {
+    "id": "climate-flow",
+    "type": "tab",
+    "label": "Climate Hub \u2014 local system",
+    "disabled": false,
+    "info": "Original MQTT topics preserved. REST API + history + dynamic device control."
+  },
+  {
+    "id": "local-broker",
+    "type": "mqtt-broker",
+    "name": "HiveMQ CE (Docker)",
+    "broker": "hivemq",
+    "port": "1883",
+    "clientid": "climate-node-red",
+    "autoConnect": true,
+    "usetls": false,
+    "protocolVersion": 4,
+    "keepalive": 60,
+    "cleansession": true
+  },
+  {
+    "id": "telemetry",
+    "type": "mqtt in",
+    "z": "climate-flow",
+    "name": "climate_system1122",
+    "x": 160,
+    "y": 100,
+    "wires": [
+      [
+        "process"
+      ]
+    ],
+    "topic": "climate_system1122",
+    "qos": "1",
+    "datatype": "utf8",
+    "broker": "local-broker",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0
+  },
+  {
+    "id": "process",
+    "type": "function",
+    "z": "climate-flow",
+    "name": "Validate + cache + OLED + alert + write",
+    "x": 410,
+    "y": 100,
+    "wires": [
+      [
+        "out"
+      ],
+      [
+        "write"
+      ],
+      [
+        "debug"
+      ]
+    ],
+    "func": "const defaults={version:1,temp_min:20,temp_max:25,hum_min:30,hum_max:60,mode:'REAL',sim_temp:21.5,sim_hum:45,sample_ms:2500,publish_ms:5000,display_ms:1000,oled:true,payload:'extended',onboard_led:true};\nconst controls={version:1,mode:'AUTO',fan:false,alert_led:false,onboard_led:true,oled:true,buzzer_enabled:true,display_ms:1000,state_ms:15000};\nlet cfg={...defaults,...(flow.get('config','durable')||{})};\nlet ctl={...controls,...(flow.get('controls','durable')||{})};\nconst mqtt=(topic,payload,retain=true,qos=1)=>({topic,payload:typeof payload==='string'?payload:JSON.stringify(payload),retain,qos});\nconst desired=()=>{const active=flow.get('activeHigh')||false;return {version:ctl.version,fan:ctl.mode==='AUTO'?active:ctl.fan,alert_led:ctl.mode==='AUTO'?active:ctl.alert_led,onboard_led:ctl.onboard_led,oled:ctl.oled,buzzer_enabled:ctl.buzzer_enabled,display_ms:ctl.display_ms,state_ms:ctl.state_ms};};\nlet d;try{d=JSON.parse(msg.payload);}catch(e){node.warn('Invalid JSON');return null;}\nif(!d||d.device!=='pico01'||typeof d.reading_ok!=='boolean')return null;\nconst numeric=v=>typeof v==='number'&&Number.isFinite(v);\nconst ok=d.reading_ok&&numeric(d.temperature)&&numeric(d.humidity)&&d.temperature>=-40&&d.temperature<=80&&d.humidity>=0&&d.humidity<=100;\nconst t=ok?(numeric(d.avg_temperature)?d.avg_temperature:d.temperature):null;\nconst h=ok?(numeric(d.avg_humidity)?d.avg_humidity:d.humidity):null;\nconst applied=flow.get('senderState')?.config||cfg;\nconst flags=[];if(!ok)flags.push('SENSOR ERROR');else {if(t>applied.temp_max)flags.push('HOT');else if(t<applied.temp_min)flags.push('COLD');if(h>applied.hum_max)flags.push('HUMID');else if(h<applied.hum_min)flags.push('DRY');}\nconst status=flags.join('+')||'NORMAL';const ts=Date.now();\nconst latest={...d,reading_ok:ok,temperature:ok?d.temperature:null,humidity:ok?d.humidity:null,avg_temperature:t,avg_humidity:h,status,alert:status!=='NORMAL',received_at:ts};\nflow.set('latest',latest);\nconst prev=flow.get('prevFlags')||[];const hot=flags.includes('HOT'),humid=flags.includes('HUMID');\nconst oldHigh=flow.get('activeHigh')||false;const prevValid=flow.get('prevValidFlags')||[];\nif(ok)flow.set('activeHigh',hot||humid);\nconst out=[mqtt('sujeewa/pico/oled',ok?`T:${t.toFixed(1)}C H:${h.toFixed(1)}%`:'T:-- H:--',true,1)];\nif(ok&&(oldHigh!== (hot||humid)||!flow.get('outputSent'))){ctl={...ctl,version:ctl.version+1};flow.set('controls',ctl,'durable');out.push(mqtt('climate/receiver/control',desired()));flow.set('outputSent',true);}\nif(ok){if(hot&&!prevValid.includes('HOT'))out.push(mqtt('sujeewa/pico/alert','ALERT3',false,0));else if(humid&&!prevValid.includes('HUMID'))out.push(mqtt('sujeewa/pico/alert','HUM1',false,0));else if(oldHigh&&!hot&&!humid)out.push(mqtt('sujeewa/pico/alert','LED_OFF',false,0));}\nlet event=null;\nif(JSON.stringify(prev)!==JSON.stringify(flags)){event={id:`${ts}-${d.sequence}`,status,active:flags.length>0,received_at:ts,temperature:t,humidity:h,mode:d.mode};let events=flow.get('events','durable')||[];events.unshift(event);flow.set('events',events.slice(0,200),'durable');out.push(mqtt('climate/alerts',event,false,1));}\nflow.set('prevFlags',flags);if(ok)flow.set('prevValidFlags',flags);\nconst last=flow.get('lastWriteTs')||0;const pointTs=Math.max(ts,last+1);flow.set('lastWriteTs',pointTs);\nconst mode=['REAL','SIM_MANUAL','SIM_AUTO','SIM_ERROR'].includes(d.mode)?d.mode:'UNKNOWN';\nconst fields=['reading_ok='+ok,'alert='+(flags.length>0)];\nif(ok){fields.push('temperature='+d.temperature,'humidity='+d.humidity,'avg_temperature='+t,'avg_humidity='+h);if(numeric(d.comfort))fields.push('comfort='+d.comfort);}\nif(numeric(d.sequence))fields.push('sequence='+d.sequence);if(numeric(d.sample))fields.push('sample='+d.sample);\nconst line='climate,device=pico01,mode='+mode+' '+fields.join(',')+' '+pointTs;\nconst write={method:'POST',url:'http://influxdb:8086/api/v2/write?org=University%20of%20Oulu&bucket=IoT-Ex4&precision=ms',headers:{Authorization:'Token '+env.get('INFLUX_TOKEN'),'Content-Type':'text/plain'},payload:line};\nreturn [out,write,{payload:latest}];",
+    "outputs": 3,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": []
+  },
+  {
+    "id": "out",
+    "type": "mqtt out",
+    "z": "climate-flow",
+    "name": "Publish (msg.topic)",
+    "x": 730,
+    "y": 100,
+    "wires": [],
+    "topic": "",
+    "qos": "",
+    "retain": "",
+    "broker": "local-broker"
+  },
+  {
+    "id": "write",
+    "type": "http request",
+    "z": "climate-flow",
+    "name": "InfluxDB write",
+    "x": 730,
+    "y": 160,
+    "wires": [
+      [
+        "writecheck"
+      ]
+    ],
+    "method": "use",
+    "ret": "txt",
+    "paytoqs": "ignore",
+    "url": "",
+    "persist": false,
+    "authType": "",
+    "senderr": false,
+    "headers": []
+  },
+  {
+    "id": "writecheck",
+    "type": "function",
+    "z": "climate-flow",
+    "name": "Check database write",
+    "x": 960,
+    "y": 160,
+    "wires": [
+      []
+    ],
+    "func": "if(msg.statusCode!==204)node.warn(\"Influx write failed: \"+msg.statusCode+\" \"+msg.payload);return null;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": []
+  },
+  {
+    "id": "debug",
+    "type": "debug",
+    "z": "climate-flow",
+    "name": "Latest validated data",
+    "x": 740,
+    "y": 220,
+    "wires": [],
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg"
+  },
+  {
+    "id": "in0",
+    "type": "mqtt in",
+    "z": "climate-flow",
+    "name": "climate/sender/state",
+    "x": 170,
+    "y": 300,
+    "wires": [
+      [
+        "state0"
+      ]
+    ],
+    "topic": "climate/sender/state",
+    "qos": "1",
+    "datatype": "utf8",
+    "broker": "local-broker",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0
+  },
+  {
+    "id": "state0",
+    "type": "function",
+    "z": "climate-flow",
+    "name": "Cache senderState",
+    "x": 450,
+    "y": 300,
+    "wires": [
+      []
+    ],
+    "func": "try{flow.set('senderState',JSON.parse(msg.payload));}catch(e){node.warn(e.message);}return null;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": []
+  },
+  {
+    "id": "in1",
+    "type": "mqtt in",
+    "z": "climate-flow",
+    "name": "climate/receiver/state",
+    "x": 170,
+    "y": 345,
+    "wires": [
+      [
+        "state1"
+      ]
+    ],
+    "topic": "climate/receiver/state",
+    "qos": "1",
+    "datatype": "utf8",
+    "broker": "local-broker",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0
+  },
+  {
+    "id": "state1",
+    "type": "function",
+    "z": "climate-flow",
+    "name": "Cache receiverState",
+    "x": 450,
+    "y": 345,
+    "wires": [
+      []
+    ],
+    "func": "try{flow.set('receiverState',JSON.parse(msg.payload));}catch(e){node.warn(e.message);}return null;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": []
+  },
+  {
+    "id": "in2",
+    "type": "mqtt in",
+    "z": "climate-flow",
+    "name": "climate/sender/availability",
+    "x": 170,
+    "y": 390,
+    "wires": [
+      [
+        "state2"
+      ]
+    ],
+    "topic": "climate/sender/availability",
+    "qos": "1",
+    "datatype": "utf8",
+    "broker": "local-broker",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0
+  },
+  {
+    "id": "state2",
+    "type": "function",
+    "z": "climate-flow",
+    "name": "Cache senderAvailability",
+    "x": 450,
+    "y": 390,
+    "wires": [
+      []
+    ],
+    "func": "try{flow.set('senderAvailability',msg.payload);}catch(e){node.warn(e.message);}return null;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": []
+  },
+  {
+    "id": "in3",
+    "type": "mqtt in",
+    "z": "climate-flow",
+    "name": "climate/receiver/availability",
+    "x": 170,
+    "y": 435,
+    "wires": [
+      [
+        "state3"
+      ]
+    ],
+    "topic": "climate/receiver/availability",
+    "qos": "1",
+    "datatype": "utf8",
+    "broker": "local-broker",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0
+  },
+  {
+    "id": "state3",
+    "type": "function",
+    "z": "climate-flow",
+    "name": "Cache receiverAvailability",
+    "x": 450,
+    "y": 435,
+    "wires": [
+      []
+    ],
+    "func": "try{flow.set('receiverAvailability',msg.payload);}catch(e){node.warn(e.message);}return null;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": []
+  },
+  {
+    "id": "boot",
+    "type": "inject",
+    "z": "climate-flow",
+    "name": "Restore retained settings",
+    "x": 160,
+    "y": 510,
+    "wires": [
+      [
+        "restore"
+      ]
+    ],
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": true,
+    "onceDelay": 2,
+    "topic": "",
+    "payload": "",
+    "payloadType": "date"
+  },
+  {
+    "id": "restore",
+    "type": "function",
+    "z": "climate-flow",
+    "name": "Restore desired state",
+    "x": 450,
+    "y": 510,
+    "wires": [
+      [
+        "out"
+      ]
+    ],
+    "func": "const defaults={version:1,temp_min:20,temp_max:25,hum_min:30,hum_max:60,mode:'REAL',sim_temp:21.5,sim_hum:45,sample_ms:2500,publish_ms:5000,display_ms:1000,oled:true,payload:'extended',onboard_led:true};\nconst controls={version:1,mode:'AUTO',fan:false,alert_led:false,onboard_led:true,oled:true,buzzer_enabled:true,display_ms:1000,state_ms:15000};\nlet cfg={...defaults,...(flow.get('config','durable')||{})};\nlet ctl={...controls,...(flow.get('controls','durable')||{})};\nconst mqtt=(topic,payload,retain=true,qos=1)=>({topic,payload:typeof payload==='string'?payload:JSON.stringify(payload),retain,qos});\nconst desired=()=>{const active=flow.get('activeHigh')||false;return {version:ctl.version,fan:ctl.mode==='AUTO'?active:ctl.fan,alert_led:ctl.mode==='AUTO'?active:ctl.alert_led,onboard_led:ctl.onboard_led,oled:ctl.oled,buzzer_enabled:ctl.buzzer_enabled,display_ms:ctl.display_ms,state_ms:ctl.state_ms};};\nflow.set('config',cfg,'durable');flow.set('controls',ctl,'durable');return [[mqtt('climate/sender/config',cfg),mqtt('climate/receiver/control',desired())]];",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": []
+  },
+  {
+    "id": "response",
+    "type": "http response",
+    "z": "climate-flow",
+    "name": "API response",
+    "x": 770,
+    "y": 580,
+    "wires": [],
+    "statusCode": "",
+    "headers": {}
+  },
+  {
+    "id": "httpsnapshot",
+    "type": "http in",
+    "z": "climate-flow",
+    "name": "GET snapshot",
+    "x": 170,
+    "y": 580,
+    "wires": [
+      [
+        "snapshot"
+      ]
+    ],
+    "url": "/api/snapshot",
+    "method": "get",
+    "upload": false,
+    "swaggerDoc": ""
+  },
+  {
+    "id": "snapshot",
+    "type": "function",
+    "z": "climate-flow",
+    "name": "snapshot",
+    "x": 460,
+    "y": 580,
+    "wires": [
+      [
+        "response"
+      ],
+      [
+        "out"
+      ]
+    ],
+    "func": "const key=env.get('API_KEY');msg.headers={'Content-Type':'application/json'};const reply=(status,payload)=>{msg.statusCode=status;msg.payload=payload;return msg;};if(!key||msg.req.headers['x-api-key']!==key)return [reply(401,{error:'Invalid API key'}),null];\nconst defaults={version:1,temp_min:20,temp_max:25,hum_min:30,hum_max:60,mode:'REAL',sim_temp:21.5,sim_hum:45,sample_ms:2500,publish_ms:5000,display_ms:1000,oled:true,payload:'extended',onboard_led:true};\nconst controls={version:1,mode:'AUTO',fan:false,alert_led:false,onboard_led:true,oled:true,buzzer_enabled:true,display_ms:1000,state_ms:15000};\nlet cfg={...defaults,...(flow.get('config','durable')||{})};\nlet ctl={...controls,...(flow.get('controls','durable')||{})};\nconst mqtt=(topic,payload,retain=true,qos=1)=>({topic,payload:typeof payload==='string'?payload:JSON.stringify(payload),retain,qos});\nconst desired=()=>{const active=flow.get('activeHigh')||false;return {version:ctl.version,fan:ctl.mode==='AUTO'?active:ctl.fan,alert_led:ctl.mode==='AUTO'?active:ctl.alert_led,onboard_led:ctl.onboard_led,oled:ctl.oled,buzzer_enabled:ctl.buzzer_enabled,display_ms:ctl.display_ms,state_ms:ctl.state_ms};};\nreturn [reply(200,{latest:flow.get('latest')||null,config:cfg,controls:ctl,sender:flow.get('senderState')||null,receiver:flow.get('receiverState')||null,senderAvailability:flow.get('senderAvailability')||'unknown',receiverAvailability:flow.get('receiverAvailability')||'unknown'}),null];",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": []
+  },
+  {
+    "id": "httpsettings",
+    "type": "http in",
+    "z": "climate-flow",
+    "name": "POST config",
+    "x": 170,
+    "y": 640,
+    "wires": [
+      [
+        "settings"
+      ]
+    ],
+    "url": "/api/config",
+    "method": "post",
+    "upload": false,
+    "swaggerDoc": ""
+  },
+  {
+    "id": "settings",
+    "type": "function",
+    "z": "climate-flow",
+    "name": "config",
+    "x": 460,
+    "y": 640,
+    "wires": [
+      [
+        "response"
+      ],
+      [
+        "out"
+      ]
+    ],
+    "func": "const key=env.get('API_KEY');msg.headers={'Content-Type':'application/json'};const reply=(status,payload)=>{msg.statusCode=status;msg.payload=payload;return msg;};if(!key||msg.req.headers['x-api-key']!==key)return [reply(401,{error:'Invalid API key'}),null];\nconst defaults={version:1,temp_min:20,temp_max:25,hum_min:30,hum_max:60,mode:'REAL',sim_temp:21.5,sim_hum:45,sample_ms:2500,publish_ms:5000,display_ms:1000,oled:true,payload:'extended',onboard_led:true};\nconst controls={version:1,mode:'AUTO',fan:false,alert_led:false,onboard_led:true,oled:true,buzzer_enabled:true,display_ms:1000,state_ms:15000};\nlet cfg={...defaults,...(flow.get('config','durable')||{})};\nlet ctl={...controls,...(flow.get('controls','durable')||{})};\nconst mqtt=(topic,payload,retain=true,qos=1)=>({topic,payload:typeof payload==='string'?payload:JSON.stringify(payload),retain,qos});\nconst desired=()=>{const active=flow.get('activeHigh')||false;return {version:ctl.version,fan:ctl.mode==='AUTO'?active:ctl.fan,alert_led:ctl.mode==='AUTO'?active:ctl.alert_led,onboard_led:ctl.onboard_led,oled:ctl.oled,buzzer_enabled:ctl.buzzer_enabled,display_ms:ctl.display_ms,state_ms:ctl.state_ms};};\nlet p=msg.payload;if(!p||typeof p!=='object'||Array.isArray(p))return [reply(400,{error:'Expected JSON object'}),null];\nconst keys=Object.keys(defaults).filter(k=>k!=='version');if(Object.keys(p).some(k=>!keys.includes(k)))return [reply(400,{error:'Unknown setting'}),null];\nlet c={...cfg,...p,version:cfg.version+1};const num=(v,a,b)=>typeof v==='number'&&Number.isFinite(v)&&v>=a&&v<=b;\nif(!num(c.temp_min,-40,80)||!num(c.temp_max,-40,80)||c.temp_min>=c.temp_max||!num(c.hum_min,0,100)||!num(c.hum_max,0,100)||c.hum_min>=c.hum_max||!num(c.sim_temp,-40,80)||!num(c.sim_hum,0,100)||!Number.isInteger(c.sample_ms)||!num(c.sample_ms,2500,60000)||!Number.isInteger(c.publish_ms)||!num(c.publish_ms,500,60000)||!Number.isInteger(c.display_ms)||!num(c.display_ms,500,60000)||!['REAL','SIM_MANUAL','SIM_AUTO','SIM_ERROR'].includes(c.mode)||!['compact','extended'].includes(c.payload)||typeof c.oled!=='boolean'||typeof c.onboard_led!=='boolean')return [reply(400,{error:'Invalid bounds, mode or intervals'}),null];\nflow.set('config',c,'durable');return [reply(202,{desired:c,delivery:'pending device acknowledgement'}),mqtt('climate/sender/config',c)];",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": []
+  },
+  {
+    "id": "httpcontrol",
+    "type": "http in",
+    "z": "climate-flow",
+    "name": "POST control",
+    "x": 170,
+    "y": 700,
+    "wires": [
+      [
+        "control"
+      ]
+    ],
+    "url": "/api/control",
+    "method": "post",
+    "upload": false,
+    "swaggerDoc": ""
+  },
+  {
+    "id": "control",
+    "type": "function",
+    "z": "climate-flow",
+    "name": "control",
+    "x": 460,
+    "y": 700,
+    "wires": [
+      [
+        "response"
+      ],
+      [
+        "out"
+      ]
+    ],
+    "func": "const key=env.get('API_KEY');msg.headers={'Content-Type':'application/json'};const reply=(status,payload)=>{msg.statusCode=status;msg.payload=payload;return msg;};if(!key||msg.req.headers['x-api-key']!==key)return [reply(401,{error:'Invalid API key'}),null];\nconst defaults={version:1,temp_min:20,temp_max:25,hum_min:30,hum_max:60,mode:'REAL',sim_temp:21.5,sim_hum:45,sample_ms:2500,publish_ms:5000,display_ms:1000,oled:true,payload:'extended',onboard_led:true};\nconst controls={version:1,mode:'AUTO',fan:false,alert_led:false,onboard_led:true,oled:true,buzzer_enabled:true,display_ms:1000,state_ms:15000};\nlet cfg={...defaults,...(flow.get('config','durable')||{})};\nlet ctl={...controls,...(flow.get('controls','durable')||{})};\nconst mqtt=(topic,payload,retain=true,qos=1)=>({topic,payload:typeof payload==='string'?payload:JSON.stringify(payload),retain,qos});\nconst desired=()=>{const active=flow.get('activeHigh')||false;return {version:ctl.version,fan:ctl.mode==='AUTO'?active:ctl.fan,alert_led:ctl.mode==='AUTO'?active:ctl.alert_led,onboard_led:ctl.onboard_led,oled:ctl.oled,buzzer_enabled:ctl.buzzer_enabled,display_ms:ctl.display_ms,state_ms:ctl.state_ms};};\nlet p=msg.payload;if(!p||typeof p!=='object'||Array.isArray(p))return [reply(400,{error:'Expected JSON object'}),null];\nconst keys=Object.keys(controls).filter(k=>k!=='version');if(Object.keys(p).some(k=>!keys.includes(k)))return [reply(400,{error:'Unknown control'}),null];\nctl={...ctl,...p,version:ctl.version+1};if(!['AUTO','MANUAL'].includes(ctl.mode)||keys.filter(k=>!['mode','display_ms','state_ms'].includes(k)).some(k=>typeof ctl[k]!=='boolean')||!Number.isInteger(ctl.display_ms)||ctl.display_ms<500||ctl.display_ms>60000||!Number.isInteger(ctl.state_ms)||ctl.state_ms<1000||ctl.state_ms>60000)return [reply(400,{error:'Invalid control'}),null];\nflow.set('controls',ctl,'durable');return [reply(202,{desired:desired(),delivery:'pending receiver acknowledgement'}),mqtt('climate/receiver/control',desired())];",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": []
+  },
+  {
+    "id": "httpreset",
+    "type": "http in",
+    "z": "climate-flow",
+    "name": "POST reset",
+    "x": 170,
+    "y": 940,
+    "wires": [
+      [
+        "reset"
+      ]
+    ],
+    "url": "/api/reset",
+    "method": "post",
+    "upload": false,
+    "swaggerDoc": ""
+  },
+  {
+    "id": "reset",
+    "type": "function",
+    "z": "climate-flow",
+    "name": "reset",
+    "x": 460,
+    "y": 940,
+    "wires": [
+      [
+        "response"
+      ],
+      [
+        "out"
+      ]
+    ],
+    "func": "const key=env.get('API_KEY');msg.headers={'Content-Type':'application/json'};const reply=(status,payload)=>{msg.statusCode=status;msg.payload=payload;return msg;};if(!key||msg.req.headers['x-api-key']!==key)return [reply(401,{error:'Invalid API key'}),null];\nconst defaults={version:1,temp_min:20,temp_max:25,hum_min:30,hum_max:60,mode:'REAL',sim_temp:21.5,sim_hum:45,sample_ms:2500,publish_ms:5000,display_ms:1000,oled:true,payload:'extended',onboard_led:true};\nconst controls={version:1,mode:'AUTO',fan:false,alert_led:false,onboard_led:true,oled:true,buzzer_enabled:true,display_ms:1000,state_ms:15000};\nlet cfg={...defaults,...(flow.get('config','durable')||{})};\nlet ctl={...controls,...(flow.get('controls','durable')||{})};\nconst mqtt=(topic,payload,retain=true,qos=1)=>({topic,payload:typeof payload==='string'?payload:JSON.stringify(payload),retain,qos});\nconst desired=()=>{const active=flow.get('activeHigh')||false;return {version:ctl.version,fan:ctl.mode==='AUTO'?active:ctl.fan,alert_led:ctl.mode==='AUTO'?active:ctl.alert_led,onboard_led:ctl.onboard_led,oled:ctl.oled,buzzer_enabled:ctl.buzzer_enabled,display_ms:ctl.display_ms,state_ms:ctl.state_ms};};\ncfg={...defaults,version:cfg.version+1};ctl={...controls,version:ctl.version+1};\nflow.set('config',cfg,'durable');flow.set('controls',ctl,'durable');\nreturn [reply(202,{config:cfg,controls:ctl,delivery:'pending device acknowledgement'}),[mqtt('climate/sender/config',cfg),mqtt('climate/receiver/control',desired())]];",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": []
+  },
+  {
+    "id": "httpbeep",
+    "type": "http in",
+    "z": "climate-flow",
+    "name": "POST beep",
+    "x": 170,
+    "y": 760,
+    "wires": [
+      [
+        "beep"
+      ]
+    ],
+    "url": "/api/beep",
+    "method": "post",
+    "upload": false,
+    "swaggerDoc": ""
+  },
+  {
+    "id": "beep",
+    "type": "function",
+    "z": "climate-flow",
+    "name": "beep",
+    "x": 460,
+    "y": 760,
+    "wires": [
+      [
+        "response"
+      ],
+      [
+        "out"
+      ]
+    ],
+    "func": "const key=env.get('API_KEY');msg.headers={'Content-Type':'application/json'};const reply=(status,payload)=>{msg.statusCode=status;msg.payload=payload;return msg;};if(!key||msg.req.headers['x-api-key']!==key)return [reply(401,{error:'Invalid API key'}),null];\nconst defaults={version:1,temp_min:20,temp_max:25,hum_min:30,hum_max:60,mode:'REAL',sim_temp:21.5,sim_hum:45,sample_ms:2500,publish_ms:5000,display_ms:1000,oled:true,payload:'extended',onboard_led:true};\nconst controls={version:1,mode:'AUTO',fan:false,alert_led:false,onboard_led:true,oled:true,buzzer_enabled:true,display_ms:1000,state_ms:15000};\nlet cfg={...defaults,...(flow.get('config','durable')||{})};\nlet ctl={...controls,...(flow.get('controls','durable')||{})};\nconst mqtt=(topic,payload,retain=true,qos=1)=>({topic,payload:typeof payload==='string'?payload:JSON.stringify(payload),retain,qos});\nconst desired=()=>{const active=flow.get('activeHigh')||false;return {version:ctl.version,fan:ctl.mode==='AUTO'?active:ctl.fan,alert_led:ctl.mode==='AUTO'?active:ctl.alert_led,onboard_led:ctl.onboard_led,oled:ctl.oled,buzzer_enabled:ctl.buzzer_enabled,display_ms:ctl.display_ms,state_ms:ctl.state_ms};};\nreturn [reply(202,{delivery:'test event queued; not acknowledged'}),mqtt('sujeewa/pico/alert','TEST_BEEP',false,0)];",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": []
+  },
+  {
+    "id": "httpalerts",
+    "type": "http in",
+    "z": "climate-flow",
+    "name": "GET alerts",
+    "x": 170,
+    "y": 820,
+    "wires": [
+      [
+        "alerts"
+      ]
+    ],
+    "url": "/api/alerts",
+    "method": "get",
+    "upload": false,
+    "swaggerDoc": ""
+  },
+  {
+    "id": "alerts",
+    "type": "function",
+    "z": "climate-flow",
+    "name": "alerts",
+    "x": 460,
+    "y": 820,
+    "wires": [
+      [
+        "response"
+      ],
+      [
+        "out"
+      ]
+    ],
+    "func": "const key=env.get('API_KEY');msg.headers={'Content-Type':'application/json'};const reply=(status,payload)=>{msg.statusCode=status;msg.payload=payload;return msg;};if(!key||msg.req.headers['x-api-key']!==key)return [reply(401,{error:'Invalid API key'}),null];\nconst defaults={version:1,temp_min:20,temp_max:25,hum_min:30,hum_max:60,mode:'REAL',sim_temp:21.5,sim_hum:45,sample_ms:2500,publish_ms:5000,display_ms:1000,oled:true,payload:'extended',onboard_led:true};\nconst controls={version:1,mode:'AUTO',fan:false,alert_led:false,onboard_led:true,oled:true,buzzer_enabled:true,display_ms:1000,state_ms:15000};\nlet cfg={...defaults,...(flow.get('config','durable')||{})};\nlet ctl={...controls,...(flow.get('controls','durable')||{})};\nconst mqtt=(topic,payload,retain=true,qos=1)=>({topic,payload:typeof payload==='string'?payload:JSON.stringify(payload),retain,qos});\nconst desired=()=>{const active=flow.get('activeHigh')||false;return {version:ctl.version,fan:ctl.mode==='AUTO'?active:ctl.fan,alert_led:ctl.mode==='AUTO'?active:ctl.alert_led,onboard_led:ctl.onboard_led,oled:ctl.oled,buzzer_enabled:ctl.buzzer_enabled,display_ms:ctl.display_ms,state_ms:ctl.state_ms};};\nreturn [reply(200,flow.get('events','durable')||[]),null];",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": []
+  },
+  {
+    "id": "httphistory",
+    "type": "http in",
+    "z": "climate-flow",
+    "name": "GET history",
+    "x": 170,
+    "y": 880,
+    "wires": [
+      [
+        "history"
+      ]
+    ],
+    "url": "/api/history",
+    "method": "get",
+    "upload": false,
+    "swaggerDoc": ""
+  },
+  {
+    "id": "history",
+    "type": "function",
+    "z": "climate-flow",
+    "name": "history",
+    "x": 460,
+    "y": 880,
+    "wires": [
+      [
+        "response"
+      ],
+      [
+        "query"
+      ]
+    ],
+    "func": "const key=env.get('API_KEY');msg.headers={'Content-Type':'application/json'};const reply=(status,payload)=>{msg.statusCode=status;msg.payload=payload;return msg;};if(!key||msg.req.headers['x-api-key']!==key)return [reply(401,{error:'Invalid API key'}),null];\nconst defaults={version:1,temp_min:20,temp_max:25,hum_min:30,hum_max:60,mode:'REAL',sim_temp:21.5,sim_hum:45,sample_ms:2500,publish_ms:5000,display_ms:1000,oled:true,payload:'extended',onboard_led:true};\nconst controls={version:1,mode:'AUTO',fan:false,alert_led:false,onboard_led:true,oled:true,buzzer_enabled:true,display_ms:1000,state_ms:15000};\nlet cfg={...defaults,...(flow.get('config','durable')||{})};\nlet ctl={...controls,...(flow.get('controls','durable')||{})};\nconst mqtt=(topic,payload,retain=true,qos=1)=>({topic,payload:typeof payload==='string'?payload:JSON.stringify(payload),retain,qos});\nconst desired=()=>{const active=flow.get('activeHigh')||false;return {version:ctl.version,fan:ctl.mode==='AUTO'?active:ctl.fan,alert_led:ctl.mode==='AUTO'?active:ctl.alert_led,onboard_led:ctl.onboard_led,oled:ctl.oled,buzzer_enabled:ctl.buzzer_enabled,display_ms:ctl.display_ms,state_ms:ctl.state_ms};};\nconst periods={'1h':['1h','30s'],'24h':['24h','5m'],'7d':['7d','30m'],'30d':['30d','2h']};const p=periods[msg.req.query.range||'1h'];if(!p)return [reply(400,{error:'Invalid range'}),null];const mode=msg.req.query.mode||'REAL';if(!['REAL','SIM_MANUAL','SIM_AUTO','SIM_ERROR','ALL'].includes(mode))return [reply(400,{error:'Invalid mode'}),null];\nconst filter=mode==='ALL'?'':` |> filter(fn:(r)=>r.mode==\"${mode}\")`;\nconst query=`from(bucket:\"IoT-Ex4\") |> range(start:-${p[0]}) |> filter(fn:(r)=>r._measurement==\"climate\" and (r._field==\"temperature\" or r._field==\"humidity\" or r._field==\"comfort\"))${filter} |> group(columns:[\"_field\"]) |> aggregateWindow(every:${p[1]},fn:mean,createEmpty:false) |> keep(columns:[\"_time\",\"_field\",\"_value\"])`;\nmsg.method='POST';msg.url='http://influxdb:8086/api/v2/query?org=University%20of%20Oulu';msg.headers={Authorization:'Token '+env.get('INFLUX_TOKEN'),'Content-Type':'application/json',Accept:'application/csv'};msg.payload=JSON.stringify({query,dialect:{header:true,annotations:[],delimiter:','}});return [null,msg];",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": []
+  },
+  {
+    "id": "query",
+    "type": "http request",
+    "z": "climate-flow",
+    "name": "Influx query",
+    "x": 750,
+    "y": 880,
+    "wires": [
+      [
+        "parse"
+      ]
+    ],
+    "method": "use",
+    "ret": "txt",
+    "paytoqs": "ignore",
+    "url": "",
+    "persist": false,
+    "authType": "",
+    "senderr": false,
+    "headers": []
+  },
+  {
+    "id": "parse",
+    "type": "function",
+    "z": "climate-flow",
+    "name": "CSV to chart points",
+    "x": 980,
+    "y": 880,
+    "wires": [
+      [
+        "response"
+      ]
+    ],
+    "func": "const code=msg.statusCode;msg.headers={'Content-Type':'application/json'};if(code!==200){msg.statusCode=502;msg.payload={error:'Influx query failed',detail:String(msg.payload).slice(0,300)};return msg;}\nconst points={};let head=null;for(const line of String(msg.payload).split(/\\r?\\n/)){if(!line||line.startsWith('#'))continue;const a=line.split(',');if(a.includes('_time')&&a.includes('_field')&&a.includes('_value')){head=a;continue;}if(!head)continue;const time=a[head.indexOf('_time')],field=a[head.indexOf('_field')],v=Number(a[head.indexOf('_value')]);if(!time||!['temperature','humidity','comfort'].includes(field)||!Number.isFinite(v)||!Number.isFinite(Date.parse(time)))continue;points[time]??={time};points[time][field]=v;}\nmsg.statusCode=200;msg.payload=Object.values(points).sort((a,b)=>Date.parse(a.time)-Date.parse(b.time));return msg;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": []
+  }
+]

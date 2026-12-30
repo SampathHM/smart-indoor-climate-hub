@@ -1,0 +1,33 @@
+services:
+  hivemq:
+    image: hivemq/hivemq-ce:latest
+    restart: unless-stopped
+    ports: ['1883:1883']
+    volumes: [hivemq_data:/opt/hivemq/data]
+  influxdb:
+    image: influxdb:2.7
+    restart: unless-stopped
+    ports: ['127.0.0.1:8086:8086']
+    environment:
+      DOCKER_INFLUXDB_INIT_MODE: setup
+      DOCKER_INFLUXDB_INIT_USERNAME: climateadmin
+      DOCKER_INFLUXDB_INIT_PASSWORD: ${INFLUX_PASSWORD:?Set INFLUX_PASSWORD in .env}
+      DOCKER_INFLUXDB_INIT_ORG: University of Oulu
+      DOCKER_INFLUXDB_INIT_BUCKET: IoT-Ex4
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: ${INFLUX_TOKEN:?Set INFLUX_TOKEN in .env}
+    volumes: [influx_data:/var/lib/influxdb2, influx_config:/etc/influxdb2]
+  node-red:
+    image: nodered/node-red:4.0
+    restart: unless-stopped
+    ports: ['1880:1880']
+    environment:
+      INFLUX_TOKEN: ${INFLUX_TOKEN:?Set INFLUX_TOKEN in .env}
+      API_KEY: ${API_KEY:?Set API_KEY in .env}
+      TZ: Europe/Helsinki
+      FLOWS: flows.json
+    volumes: ['./node-red:/data']
+    depends_on: [hivemq, influxdb]
+volumes:
+  hivemq_data:
+  influx_data:
+  influx_config:
