@@ -1,0 +1,15 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'com.climatehub.web'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'com.climatehub.web'
+        minSdk 26
+        targetSdk 36
+        versionCode 13
+        versionName '10.3'
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
