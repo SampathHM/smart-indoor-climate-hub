@@ -4,6 +4,14 @@ An Internet of Things pipeline for indoor climate monitoring and control, built 
 
 Two Raspberry Pi Pico W boards form the edge layer. The sender reads temperature and relative humidity from a DHT22 sensor and publishes the measurements over Wi-Fi using MQTT. The receiver subscribes to control messages and gives local feedback through an OLED display, alert LED, buzzer and animated fan indicator. A Docker based backend receives and processes the messages, stores time-series data, and serves a web dashboard and Android app for live monitoring, history and remote control.
 
+## Demo video
+
+[![Smart Indoor Climate System demo video](assets/youtube-thumbnail.jpg)](https://youtu.be/YB-ZWOM5jiU)
+
+Watch the demo: https://youtu.be/YB-ZWOM5jiU
+
+The video presents the complete Smart Indoor Climate System by Group 10. It shows the two separate Pico W circuit boards, the sender with the DHT22 sensor and the receiver with alarm and LED outputs, and explains how measurements travel through the HiveMQ MQTT broker and Node-RED into InfluxDB, the web dashboard and the Android app for live monitoring and remote control.
+
 ## Team
 
 | Name | Student number |
